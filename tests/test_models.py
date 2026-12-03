@@ -401,6 +401,31 @@ class TestSpaLock:
         assert lock.is_locked is True
 
 
+_ACTIVE_WATER_CARE = WaterCare(
+    cartridge_installed=True,
+    ten_day_timer=2,
+    one_twenty_day_timer=93,
+    level=4,
+    system_enabled=True,
+    power_a=True,
+    power_b=False,
+    ace_mode="normal",
+    boost_active=False,
+    salt_value=12,
+)
+
+_UNSYNCED_WATER_CARE_STATUS: dict[str, object] = {
+    "cartridgeInstalled": "notinstalled",
+    "10DayTimer": 0,
+    "120DayTimer": 0,
+    "level": 0,
+    "SystemEnable": "disable",
+    "AceMode": "inactive",
+    "boost": "inactive",
+    "saltValue": 0,
+}
+
+
 class TestWaterCare:
     """Tests for WaterCare model parsing."""
 
@@ -429,6 +454,244 @@ class TestWaterCare:
         assert wc_off.power_a is False
         assert wc_off.power_b is False
         assert wc_off.system_enabled is False
+
+    @pytest.mark.parametrize(
+        ("payload", "expected"),
+        [
+            pytest.param(
+                {
+                    "status": _UNSYNCED_WATER_CARE_STATUS,
+                    "config": {
+                        "saltSystemPowerA": "disable",
+                        "saltSystemPowerB": "disable",
+                    },
+                },
+                _ACTIVE_WATER_CARE,
+                id="unsynced_all_zeros",
+            ),
+            pytest.param(
+                {
+                    "status": {**_UNSYNCED_WATER_CARE_STATUS, "saltValue": 14},
+                    "config": {
+                        "saltSystemPowerA": "disable",
+                        "saltSystemPowerB": "disable",
+                    },
+                },
+                WaterCare(
+                    cartridge_installed=True,
+                    ten_day_timer=2,
+                    one_twenty_day_timer=93,
+                    level=4,
+                    system_enabled=True,
+                    power_a=True,
+                    power_b=False,
+                    ace_mode="normal",
+                    boost_active=False,
+                    salt_value=14,
+                ),
+                id="unsynced_with_live_salt_value",
+            ),
+            pytest.param(
+                {
+                    "status": {**_UNSYNCED_WATER_CARE_STATUS, "saltValue": 14},
+                    "config": {
+                        "saltSystemPowerA": "disable",
+                        "saltSystemPowerB": "enable",
+                    },
+                },
+                WaterCare(
+                    cartridge_installed=True,
+                    ten_day_timer=2,
+                    one_twenty_day_timer=93,
+                    level=4,
+                    system_enabled=True,
+                    power_a=False,
+                    power_b=True,
+                    ace_mode="normal",
+                    boost_active=False,
+                    salt_value=14,
+                ),
+                id="unsynced_with_synced_config",
+            ),
+            pytest.param(
+                {
+                    "status": {
+                        "cartridgeInstalled": "notinstalled",
+                        "10DayTimer": 1,
+                        "120DayTimer": 92,
+                        "level": 5,
+                        "SystemEnable": "enable",
+                        "AceMode": "normal",
+                        "boost": "active",
+                        "saltValue": 15,
+                    },
+                    "config": {
+                        "saltSystemPowerA": "enable",
+                        "saltSystemPowerB": "disable",
+                    },
+                },
+                WaterCare(
+                    cartridge_installed=True,
+                    ten_day_timer=1,
+                    one_twenty_day_timer=92,
+                    level=5,
+                    system_enabled=True,
+                    power_a=True,
+                    power_b=False,
+                    ace_mode="normal",
+                    boost_active=True,
+                    salt_value=15,
+                ),
+                id="second_poll_repopulated_without_cartridge_sync",
+            ),
+            pytest.param(
+                {
+                    "status": {
+                        "cartridgeInstalled": "notinstalled",
+                        "10DayTimer": 1,
+                        "120DayTimer": 92,
+                        "level": 5,
+                        "SystemEnable": "enable",
+                        "AceMode": "normal",
+                        "boost": "inactive",
+                        "saltValue": 15,
+                    },
+                    "config": {
+                        "saltSystemPowerA": "disable",
+                        "saltSystemPowerB": "disable",
+                    },
+                },
+                WaterCare(
+                    cartridge_installed=True,
+                    ten_day_timer=1,
+                    one_twenty_day_timer=92,
+                    level=5,
+                    system_enabled=True,
+                    power_a=True,
+                    power_b=False,
+                    ace_mode="normal",
+                    boost_active=False,
+                    salt_value=15,
+                ),
+                id="second_poll_before_power_config_sync",
+            ),
+        ],
+    )
+    def test_post_reboot_snapshots_preserve_cached_state(
+        self, payload: dict[str, object], expected: WaterCare
+    ) -> None:
+        """Test post-reboot unsynced /status snapshots preserve cached WaterCare."""
+        assert WaterCare.from_dict(payload, existing=_ACTIVE_WATER_CARE) == expected
+
+    @pytest.mark.parametrize(
+        ("payload", "expected"),
+        [
+            pytest.param(
+                {
+                    "status": {
+                        "cartridgeInstalled": "installed",
+                        "10DayTimer": 2,
+                        "120DayTimer": 93,
+                        "level": 0,
+                        "SystemEnable": "enable",
+                        "AceMode": "normal",
+                        "boost": "inactive",
+                        "saltValue": 12,
+                    },
+                    "config": {
+                        "saltSystemPowerA": "enable",
+                        "saltSystemPowerB": "disable",
+                    },
+                },
+                WaterCare(
+                    cartridge_installed=True,
+                    ten_day_timer=2,
+                    one_twenty_day_timer=93,
+                    level=0,
+                    system_enabled=True,
+                    power_a=True,
+                    power_b=False,
+                    ace_mode="normal",
+                    boost_active=False,
+                    salt_value=12,
+                ),
+                id="level_set_to_zero_while_installed",
+            ),
+            pytest.param(
+                {
+                    "status": {
+                        **_UNSYNCED_WATER_CARE_STATUS,
+                        "cartridgeInstalled": "installed",
+                    },
+                    "config": {
+                        "saltSystemPowerA": "disable",
+                        "saltSystemPowerB": "disable",
+                    },
+                },
+                WaterCare(
+                    cartridge_installed=True,
+                    ten_day_timer=0,
+                    one_twenty_day_timer=0,
+                    level=0,
+                    system_enabled=False,
+                    power_a=False,
+                    power_b=False,
+                    ace_mode="inactive",
+                    boost_active=False,
+                    salt_value=0,
+                ),
+                id="system_disabled_while_cartridge_installed",
+            ),
+            pytest.param(
+                {"control": {"level": "0"}},
+                WaterCare(
+                    cartridge_installed=True,
+                    ten_day_timer=2,
+                    one_twenty_day_timer=93,
+                    level=0,
+                    system_enabled=True,
+                    power_a=True,
+                    power_b=False,
+                    ace_mode="normal",
+                    boost_active=False,
+                    salt_value=12,
+                ),
+                id="command_echo_level_zero",
+            ),
+            pytest.param(
+                {"status": {"level": 0}},
+                WaterCare(
+                    cartridge_installed=True,
+                    ten_day_timer=2,
+                    one_twenty_day_timer=93,
+                    level=0,
+                    system_enabled=True,
+                    power_a=True,
+                    power_b=False,
+                    ace_mode="normal",
+                    boost_active=False,
+                    salt_value=12,
+                ),
+                id="partial_status_level_zero",
+            ),
+        ],
+    )
+    def test_legitimate_transitions_still_apply(
+        self, payload: dict[str, object], expected: WaterCare
+    ) -> None:
+        """Test genuine zero or disable updates are not suppressed."""
+        assert WaterCare.from_dict(payload, existing=_ACTIVE_WATER_CARE) == expected
+
+    def test_unsynced_status_without_active_existing_stays_default(self) -> None:
+        """Test a spa without an active salt system stays at default WaterCare."""
+        payload: dict[str, object] = {
+            "status": _UNSYNCED_WATER_CARE_STATUS,
+            "config": {
+                "saltSystemPowerA": "disable",
+                "saltSystemPowerB": "disable",
+            },
+        }
+        assert WaterCare.from_dict(payload, existing=WaterCare()) == WaterCare()
 
 
 class TestFreshWaterIQ:
