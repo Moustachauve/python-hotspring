@@ -1852,6 +1852,79 @@ class TestConnection:
 
         assert received == ["close"]
 
+    async def test_owned_session_forces_close_on_keep_alive_response(
+        self, aresponses: ResponsesMockServer
+    ) -> None:
+        """Test an owned session closes sockets even when keep-alive is returned."""
+        aresponses.add(
+            "192.168.1.100",
+            Endpoint.STATUS,
+            HTTPMethod.GET,
+            Response(
+                status=200,
+                headers={"Connection": "keep-alive"},
+                text='{"status": "ok"}',
+            ),
+        )
+        async with HotSpring(host="192.168.1.100") as client:
+            await client.request(Endpoint.STATUS)
+            assert client.session is not None
+            assert client.session.connector is not None
+            assert client.session.connector.force_close is True
+            # pylint: disable=protected-access
+            assert not client.session.connector._conns
+
+    async def test_shared_session_forces_close_on_keep_alive_response(
+        self, aresponses: ResponsesMockServer
+    ) -> None:
+        """Test a shared session closes sockets despite a keep-alive response."""
+
+        async def handler(request: web.Request) -> web.StreamResponse:
+            body = b'{"status": "ok"}'
+            response = web.StreamResponse(
+                status=200,
+                headers={"Connection": "keep-alive"},
+            )
+            response.content_length = len(body)
+            await response.prepare(request)
+            await asyncio.sleep(0.01)
+            await response.write(body)
+            return response
+
+        aresponses.add("192.168.1.100", Endpoint.STATUS, HTTPMethod.GET, handler)
+        async with aiohttp.ClientSession() as session:
+            client = HotSpring(host="192.168.1.100", session=session)
+            assert await client.request(Endpoint.STATUS) == {"status": "ok"}
+            assert session.connector is not None
+            # pylint: disable=protected-access
+            assert not session.connector._conns
+
+    async def test_shared_session_forces_close_on_keep_alive_error(
+        self, aresponses: ResponsesMockServer
+    ) -> None:
+        """Test a shared session also closes sockets on 4xx/5xx keep-alive responses."""
+
+        async def handler(request: web.Request) -> web.StreamResponse:
+            body = b"error"
+            response = web.StreamResponse(
+                status=500,
+                headers={"Connection": "keep-alive"},
+            )
+            response.content_length = len(body)
+            await response.prepare(request)
+            await asyncio.sleep(0.01)
+            await response.write(body)
+            return response
+
+        aresponses.add("192.168.1.100", Endpoint.STATUS, HTTPMethod.GET, handler)
+        async with aiohttp.ClientSession() as session:
+            client = HotSpring(host="192.168.1.100", session=session)
+            with pytest.raises(HotSpringError):
+                await client.request(Endpoint.STATUS)
+            assert session.connector is not None
+            # pylint: disable=protected-access
+            assert not session.connector._conns
+
     @pytest.mark.parametrize(
         ("error", "expected_cause"),
         [
