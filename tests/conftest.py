@@ -7,7 +7,15 @@ from pathlib import Path
 
 import pytest
 
+from hotspring import hotspring as hotspring_module
+
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+@pytest.fixture(autouse=True)
+def _disable_debug_data_delay(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skip post-/status pacing in tests unless explicitly exercised."""
+    monkeypatch.setattr(hotspring_module, "_DEBUG_DATA_POST_STATUS_DELAY", 0.0)
 
 
 def load_fixture(name: str) -> dict[str, object]:

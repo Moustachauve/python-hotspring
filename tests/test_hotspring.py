@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from http import HTTPMethod
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -27,6 +28,7 @@ from hotspring import (
     HotSpringNotReadyError,
     HotSpringSNADetectedError,
 )
+from hotspring import hotspring as hotspring_module
 from hotspring.const import (
     BrightnessLevel,
     Endpoint,
@@ -723,6 +725,136 @@ class TestUpdateDiagnostics:
         assert [entry.request.path for entry in aresponses.history].count(
             Endpoint.DEBUG_DATA
         ) == expected_debug_calls
+
+    async def test_debug_data_waits_remaining_delay_after_status(
+        self,
+        aresponses: ResponsesMockServer,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Test /addDebugData waits for the remaining post-/status window."""
+        events: list[tuple[str, float | str]] = []
+        now = 100.0
+
+        async def connect_handler(_: web.Request) -> Response:
+            nonlocal now
+            now += 0.4
+            return _json_response("spa_connect_status.json")
+
+        async def debug_handler(_: web.Request) -> Response:
+            events.append(("request", Endpoint.DEBUG_DATA))
+            return _json_response("debug_data.json")
+
+        async def fake_sleep(delay: float) -> None:
+            events.append(("sleep", delay))
+
+        _add_update_mocks(aresponses)
+        aresponses.add(
+            "192.168.1.100",
+            Endpoint.STATUS,
+            HTTPMethod.GET,
+            _json_response("status.json"),
+        )
+        aresponses.add(
+            "192.168.1.100",
+            Endpoint.SPA_CONNECT_STATUS,
+            HTTPMethod.GET,
+            connect_handler,
+        )
+        aresponses.add(
+            "192.168.1.100",
+            Endpoint.DEBUG_DATA,
+            HTTPMethod.GET,
+            debug_handler,
+        )
+
+        async with aiohttp.ClientSession() as session:
+            client = HotSpring(host="192.168.1.100", session=session)
+            await client.update()
+
+            monkeypatch.setattr(hotspring_module, "_DEBUG_DATA_POST_STATUS_DELAY", 2.0)
+            monkeypatch.setattr(time, "monotonic", lambda: now)
+            monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+            await client.update()
+
+        assert events == [
+            ("sleep", pytest.approx(1.6)),
+            ("request", Endpoint.DEBUG_DATA),
+        ]
+
+    async def test_debug_data_skips_wait_when_delay_already_elapsed(
+        self,
+        aresponses: ResponsesMockServer,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Test /addDebugData does not sleep when earlier requests used the window."""
+        sleeps: list[float] = []
+        now = 100.0
+
+        async def model_handler(_: web.Request) -> Response:
+            nonlocal now
+            now += 2.5
+            return _json_response("spamodel.json")
+
+        async def fake_sleep(delay: float) -> None:
+            sleeps.append(delay)
+
+        host = "192.168.1.100"
+        aresponses.add(
+            host, Endpoint.STATUS, HTTPMethod.GET, _json_response("status.json")
+        )
+        aresponses.add(
+            host, Endpoint.STARTUP, HTTPMethod.GET, _json_response("startup.json")
+        )
+        aresponses.add(
+            host,
+            Endpoint.SPA_CONNECT_STATUS,
+            HTTPMethod.GET,
+            _json_response("spa_connect_status.json"),
+        )
+        aresponses.add(host, Endpoint.SPA_MODEL, HTTPMethod.GET, model_handler)
+        aresponses.add(
+            host, Endpoint.DEBUG_DATA, HTTPMethod.GET, _json_response("debug_data.json")
+        )
+
+        monkeypatch.setattr(hotspring_module, "_DEBUG_DATA_POST_STATUS_DELAY", 2.0)
+        monkeypatch.setattr(time, "monotonic", lambda: now)
+        monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+        async with aiohttp.ClientSession() as session:
+            client = HotSpring(host=host, session=session)
+            await client.update()
+
+        assert not sleeps
+        assert Endpoint.DEBUG_DATA in [
+            entry.request.path for entry in aresponses.history
+        ]
+
+    async def test_update_does_not_wait_when_debug_data_skipped(
+        self,
+        aresponses: ResponsesMockServer,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Test update() skips the delay when /addDebugData is not needed."""
+        sleeps: list[float] = []
+
+        async def fake_sleep(delay: float) -> None:
+            sleeps.append(delay)
+
+        status = json.loads(_load("status.json"))
+        status["test_data"]["status"]["heaterCurrent"] = 0
+        _add_update_mocks(aresponses, status_payload=status)
+
+        monkeypatch.setattr(hotspring_module, "_DEBUG_DATA_POST_STATUS_DELAY", 2.0)
+        monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+
+        async with aiohttp.ClientSession() as session:
+            client = HotSpring(host="192.168.1.100", session=session)
+            await client.update()
+
+        assert not sleeps
+        assert Endpoint.DEBUG_DATA not in [
+            entry.request.path for entry in aresponses.history
+        ]
 
 
 class TestMalformedResponse:

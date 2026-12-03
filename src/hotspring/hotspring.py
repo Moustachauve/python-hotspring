@@ -46,6 +46,10 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
+# Wait briefly after GET /status before fetching GET /addDebugData so the HNA
+# finishes post-status background work before handling another controller poll.
+_DEBUG_DATA_POST_STATUS_DELAY = 2.0
+
 
 def _describe_exception(exception: BaseException) -> str:
     """Return the exception type, plus its message when it has one."""
@@ -297,6 +301,7 @@ class HotSpring:  # pylint: disable=too-many-public-methods
         """
         if not self._identity_loaded or refresh_identity:
             status_res = await self.request(Endpoint.STATUS)
+            status_completed = time.monotonic()
             startup_res = await self._safe_request(Endpoint.STARTUP)
             connect_res = await self._safe_request(Endpoint.SPA_CONNECT_STATUS)
             model_res = await self._safe_request(Endpoint.SPA_MODEL)
@@ -333,11 +338,12 @@ class HotSpring:  # pylint: disable=too-many-public-methods
                 )
                 raise HotSpringSNADetectedError(msg)
 
-            await self._refresh_power_diagnostics(self.spa)
+            await self._refresh_power_diagnostics(self.spa, status_completed)
             self._identity_loaded = True
             return self.spa
 
         status_res = await self.request(Endpoint.STATUS)
+        status_completed = time.monotonic()
         connect_res = await self._safe_request(Endpoint.SPA_CONNECT_STATUS)
 
         with _parsing(Endpoint.STATUS):
@@ -354,16 +360,23 @@ class HotSpring:  # pylint: disable=too-many-public-methods
         ):
             self.spa.connection_status.spa_connected = True
 
-        await self._refresh_power_diagnostics(self.spa)
+        await self._refresh_power_diagnostics(self.spa, status_completed)
         return self.spa
 
-    async def _refresh_power_diagnostics(self, spa: Spa) -> None:
+    async def _refresh_power_diagnostics(
+        self, spa: Spa, status_completed: float
+    ) -> None:
         """Fetch /addDebugData when needed for baseline current or active loads."""
         if (
             not spa.connection_status.spa_connected
             or not spa.needs_diagnostics_for_power
         ):
             return
+        remaining = _DEBUG_DATA_POST_STATUS_DELAY - (
+            time.monotonic() - status_completed
+        )
+        if remaining > 0:
+            await asyncio.sleep(remaining)
         with contextlib.suppress(HotSpringError):
             await self._fetch(Endpoint.DEBUG_DATA, spa.update_diagnostics)
 
