@@ -48,7 +48,7 @@ _LOGGER = logging.getLogger(__name__)
 
 # Wait briefly after GET /status before fetching GET /addDebugData so the HNA
 # finishes post-status background work before handling another controller poll.
-_DEBUG_DATA_POST_STATUS_DELAY = 2.0
+_DEBUG_DATA_POST_STATUS_DELAY = 5.0
 
 
 def _describe_exception(exception: BaseException) -> str:
