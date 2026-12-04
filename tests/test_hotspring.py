@@ -731,9 +731,9 @@ class TestUpdateDiagnostics:
         ("elapsed", "heater_current", "expected"),
         [
             pytest.param(
-                0.4, 19200, ([pytest.approx(1.6)], True), id="waits_remaining"
+                0.4, 19200, ([pytest.approx(4.6)], True), id="waits_remaining"
             ),
-            pytest.param(2.5, 19200, ([], True), id="already_elapsed"),
+            pytest.param(5.5, 19200, ([], True), id="already_elapsed"),
             pytest.param(0.0, 0, ([], False), id="debug_data_skipped"),
         ],
     )
@@ -769,7 +769,7 @@ class TestUpdateDiagnostics:
                 return await orig_safe(endpoint)
 
             with (
-                patch.object(hotspring_module, "_DEBUG_DATA_POST_STATUS_DELAY", 2.0),
+                patch.object(hotspring_module, "_DEBUG_DATA_POST_STATUS_DELAY", 5.0),
                 patch.object(time, "monotonic", lambda: now),
                 patch.object(asyncio, "sleep", fake_sleep),
                 patch.object(client, "_safe_request", advance_clock),
