@@ -160,7 +160,9 @@ class HotSpring:  # pylint: disable=too-many-public-methods
         }
 
         if self.session is None:
-            self.session = aiohttp.ClientSession()
+            self.session = aiohttp.ClientSession(
+                connector=aiohttp.TCPConnector(force_close=True),
+            )
             self._close_session = True
 
         attempts = 0
@@ -179,6 +181,15 @@ class HotSpring:  # pylint: disable=too-many-public-methods
                         headers=headers,
                     ) as response,
                 ):
+                    # The HNA omits Connection: close from HTTP/1.1 responses even
+                    # when requested, so mark the protocol to close on release
+                    # rather than returning the socket to a shared pool.
+                    if (
+                        response.connection is not None
+                        and response.connection.protocol is not None
+                    ):
+                        response.connection.protocol.force_close()
+
                     if response.status // 100 in [4, 5]:
                         contents = await response.read()
 

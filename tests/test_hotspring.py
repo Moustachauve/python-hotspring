@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -1908,6 +1909,59 @@ class TestConnection:
             await client.request(uri, method=method)
 
         assert received == ["close"]
+
+    async def test_owned_session_uses_force_close(
+        self, aresponses: ResponsesMockServer
+    ) -> None:
+        """Test an owned session enables force_close on its connector."""
+        aresponses.add(
+            "192.168.1.100",
+            Endpoint.STATUS,
+            HTTPMethod.GET,
+            _raw_json({"status": "ok"}),
+        )
+        async with HotSpring(host="192.168.1.100") as client:
+            await client.request(Endpoint.STATUS)
+            assert client.session is not None
+            assert client.session.connector is not None
+            assert client.session.connector.force_close is True
+
+    @pytest.mark.parametrize(
+        ("status", "body", "expectation"),
+        [
+            pytest.param(
+                200, b'{"status": "ok"}', contextlib.nullcontext(), id="success"
+            ),
+            pytest.param(500, b"error", pytest.raises(HotSpringError), id="error"),
+        ],
+    )
+    async def test_shared_session_closes_keep_alive_socket(
+        self,
+        aresponses: ResponsesMockServer,
+        status: int,
+        body: bytes,
+        expectation: contextlib.AbstractContextManager[object],
+    ) -> None:
+        """Test a shared session closes sockets despite a keep-alive response."""
+
+        async def handler(request: web.Request) -> web.StreamResponse:
+            response = web.StreamResponse(
+                status=status, headers={"Connection": "keep-alive"}
+            )
+            response.content_length = len(body)
+            await response.prepare(request)
+            await asyncio.sleep(0.01)
+            await response.write(body)
+            return response
+
+        aresponses.add("192.168.1.100", Endpoint.STATUS, HTTPMethod.GET, handler)
+        async with aiohttp.ClientSession() as session:
+            client = HotSpring(host="192.168.1.100", session=session)
+            with expectation:
+                await client.request(Endpoint.STATUS)
+            assert session.connector is not None
+            # pylint: disable=protected-access
+            assert not session.connector._conns
 
     @pytest.mark.parametrize(
         ("error", "expected_cause"),
