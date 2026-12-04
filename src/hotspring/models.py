@@ -976,44 +976,44 @@ class WaterCare:  # pylint: disable=too-many-instance-attributes
 
         """
         base = existing or WaterCare()
-        has_active_existing = existing is not None and _is_water_care_active(existing)
         kwargs: dict[str, object] = {}
 
         status = data.get("status")
-        unsynced_status = False
+        unsynced = False
         if isinstance(status, dict):
             parsed_status = _parse_water_care_status(status)
-            unsynced_status = has_active_existing and _is_water_care_unsynced_status(
-                status, parsed_status
+            snapshot = replace(WaterCare(), **parsed_status)
+            status_active = snapshot != WaterCare(
+                cartridge_installed=snapshot.cartridge_installed,
+                salt_value=snapshot.salt_value,
             )
-            if unsynced_status:
-                # Keep a live non-zero salt reading while preserving cached
-                # salt system state until the rest of waterCare syncs.
-                if parsed_status.get("salt_value", 0) != 0:
-                    kwargs["salt_value"] = parsed_status["salt_value"]
+            unsynced = (
+                base != WaterCare(salt_value=base.salt_value)
+                and status.keys() >= _WATER_CARE_STATUS_KEYS
+                and not snapshot.cartridge_installed
+                and not status_active
+            )
+            if unsynced:
+                if snapshot.salt_value:
+                    kwargs["salt_value"] = snapshot.salt_value
             else:
                 # After an HNA restart, waterCare fields can repopulate before
                 # cartridgeInstalled switches back from "notinstalled".
                 if (
-                    existing is not None
-                    and existing.cartridge_installed
-                    and parsed_status.get("cartridge_installed") is False
-                    and _has_live_water_care_status(parsed_status)
+                    base.cartridge_installed
+                    and not snapshot.cartridge_installed
+                    and status_active
                 ):
-                    parsed_status.pop("cartridge_installed")
+                    parsed_status.pop("cartridge_installed", None)
                 kwargs.update(parsed_status)
 
         config = data.get("config")
         if isinstance(config, dict):
             parsed_config = _parse_water_care_config(config)
-            config_all_disabled = not parsed_config.get(
-                "power_a"
-            ) and not parsed_config.get("power_b")
-            # Skip an all-disabled power config while status is still unsynced
-            # or already reports the salt system enabled.
-            if not (
-                config_all_disabled
-                and (unsynced_status or kwargs.get("system_enabled") is True)
+            if (
+                parsed_config.get("power_a")
+                or parsed_config.get("power_b")
+                or not (unsynced or kwargs.get("system_enabled"))
             ):
                 kwargs.update(parsed_config)
 
@@ -1757,59 +1757,17 @@ def _parse_clean_cycle_timer(data: dict[str, object]) -> dict[str, object]:
     return kwargs
 
 
-_WATER_CARE_UNSYNCED_KEYS: tuple[str, ...] = (
-    "cartridgeInstalled",
-    "10DayTimer",
-    "120DayTimer",
-    "level",
-    "SystemEnable",
-    "AceMode",
-    "boost",
+_WATER_CARE_STATUS_KEYS: frozenset[str] = frozenset(
+    {
+        "cartridgeInstalled",
+        "10DayTimer",
+        "120DayTimer",
+        "level",
+        "SystemEnable",
+        "AceMode",
+        "boost",
+    }
 )
-
-
-def _is_water_care_active(water_care: WaterCare) -> bool:
-    """Return True if cached water care reflects an installed or active system."""
-    return (
-        water_care.cartridge_installed
-        or water_care.system_enabled
-        or water_care.level > 0
-        or water_care.ten_day_timer > 0
-        or water_care.one_twenty_day_timer > 0
-        or water_care.ace_mode != "inactive"
-        or water_care.boost_active
-        or water_care.power_a
-        or water_care.power_b
-    )
-
-
-def _has_live_water_care_status(parsed: dict[str, object]) -> bool:
-    """Return True if parsed water care status fields report active state."""
-    return (
-        parsed.get("system_enabled") is True
-        or parsed.get("boost_active") is True
-        or parsed.get("level", 0) != 0
-        or parsed.get("ten_day_timer", 0) != 0
-        or parsed.get("one_twenty_day_timer", 0) != 0
-        or parsed.get("ace_mode", "inactive") != "inactive"
-    )
-
-
-def _is_water_care_unsynced_status(
-    status: dict[str, object],
-    parsed: dict[str, object],
-) -> bool:
-    """Return True if a full /status waterCare block is still at boot defaults.
-
-    Right after an HNA restarts, GET /status temporarily reports all seven
-    fields at their default zero/disabled/inactive values until the adapter
-    finishes syncing salt system state from the spa controller.
-    """
-    return (
-        all(key in status for key in _WATER_CARE_UNSYNCED_KEYS)
-        and parsed["cartridge_installed"] is False
-        and not _has_live_water_care_status(parsed)
-    )
 
 
 def _parse_water_care_status(status: dict[str, object]) -> dict[str, object]:

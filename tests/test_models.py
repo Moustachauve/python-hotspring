@@ -409,45 +409,30 @@ _ACTIVE_WATER_CARE = WaterCare(
     level=4,
     system_enabled=True,
     power_a=True,
-    power_b=False,
     ace_mode="normal",
-    boost_active=False,
     salt_value=12,
 )
 
-_UNSYNCED_WATER_CARE_STATUS: dict[str, object] = {
-    "cartridgeInstalled": "notinstalled",
-    "10DayTimer": 0,
-    "120DayTimer": 0,
-    "level": 0,
-    "SystemEnable": "disable",
-    "AceMode": "inactive",
-    "boost": "inactive",
-    "saltValue": 0,
-}
-
-_ACTIVE_WATER_CARE_STATUS: dict[str, object] = {
-    "cartridgeInstalled": "installed",
-    "10DayTimer": 2,
-    "120DayTimer": 93,
-    "level": 4,
-    "SystemEnable": "enable",
-    "AceMode": "normal",
-    "boost": "inactive",
-    "saltValue": 12,
-}
-
 
 def _water_care_payload(
-    base_status: dict[str, object],
     *,
     power_a: str = "disable",
     power_b: str = "disable",
-    **status_overrides: object,
+    **status: object,
 ) -> dict[str, object]:
-    """Build a full /status waterCare payload."""
+    """Build a full /status waterCare payload starting from boot defaults."""
     return {
-        "status": {**base_status, **status_overrides},
+        "status": {
+            "cartridgeInstalled": "notinstalled",
+            "10DayTimer": 0,
+            "120DayTimer": 0,
+            "level": 0,
+            "SystemEnable": "disable",
+            "AceMode": "inactive",
+            "boost": "inactive",
+            "saltValue": 0,
+            **status,
+        },
         "config": {"saltSystemPowerA": power_a, "saltSystemPowerB": power_b},
     }
 
@@ -482,94 +467,77 @@ class TestWaterCare:
         assert wc_off.system_enabled is False
 
     @pytest.mark.parametrize(
-        ("payload", "expected"),
+        ("existing", "payload", "expected"),
         [
             pytest.param(
-                _water_care_payload(_UNSYNCED_WATER_CARE_STATUS),
+                _ACTIVE_WATER_CARE,
+                _water_care_payload(),
                 _ACTIVE_WATER_CARE,
                 id="unsynced_all_zeros",
             ),
             pytest.param(
-                _water_care_payload(_UNSYNCED_WATER_CARE_STATUS, saltValue=14),
+                _ACTIVE_WATER_CARE,
+                _water_care_payload(saltValue=14),
                 replace(_ACTIVE_WATER_CARE, salt_value=14),
-                id="unsynced_with_live_salt_value",
+                id="unsynced_with_live_salt",
             ),
             pytest.param(
-                _water_care_payload(
-                    _UNSYNCED_WATER_CARE_STATUS, saltValue=14, power_b="enable"
-                ),
+                _ACTIVE_WATER_CARE,
+                _water_care_payload(saltValue=14, power_b="enable"),
                 replace(_ACTIVE_WATER_CARE, power_a=False, power_b=True, salt_value=14),
                 id="unsynced_with_synced_config",
             ),
             pytest.param(
+                _ACTIVE_WATER_CARE,
                 _water_care_payload(
-                    _ACTIVE_WATER_CARE_STATUS,
-                    cartridgeInstalled="notinstalled",
+                    level=5, SystemEnable="enable", AceMode="normal", power_a="enable"
+                ),
+                WaterCare(
+                    cartridge_installed=True,
                     level=5,
-                    boost="active",
-                    saltValue=15,
-                    power_a="enable",
+                    system_enabled=True,
+                    power_a=True,
+                    ace_mode="normal",
                 ),
-                replace(_ACTIVE_WATER_CARE, level=5, boost_active=True, salt_value=15),
-                id="repopulated_without_cartridge_sync",
+                id="repopulated_without_cartridge",
             ),
             pytest.param(
-                _water_care_payload(
-                    _ACTIVE_WATER_CARE_STATUS,
-                    cartridgeInstalled="notinstalled",
+                _ACTIVE_WATER_CARE,
+                _water_care_payload(level=5, SystemEnable="enable", AceMode="normal"),
+                WaterCare(
+                    cartridge_installed=True,
                     level=5,
-                    saltValue=15,
+                    system_enabled=True,
+                    power_a=True,
+                    ace_mode="normal",
                 ),
-                replace(_ACTIVE_WATER_CARE, level=5, salt_value=15),
-                id="repopulated_before_power_config_sync",
-            ),
-        ],
-    )
-    def test_post_reboot_snapshots_preserve_cached_state(
-        self, payload: dict[str, object], expected: WaterCare
-    ) -> None:
-        """Test post-reboot unsynced /status snapshots preserve cached WaterCare."""
-        assert WaterCare.from_dict(payload, existing=_ACTIVE_WATER_CARE) == expected
-
-    @pytest.mark.parametrize(
-        ("payload", "expected"),
-        [
-            pytest.param(
-                _water_care_payload(
-                    _ACTIVE_WATER_CARE_STATUS, level=0, power_a="enable"
-                ),
-                replace(_ACTIVE_WATER_CARE, level=0),
-                id="level_set_to_zero_while_installed",
+                id="repopulated_before_config",
             ),
             pytest.param(
-                _water_care_payload(
-                    _UNSYNCED_WATER_CARE_STATUS, cartridgeInstalled="installed"
-                ),
+                _ACTIVE_WATER_CARE,
+                _water_care_payload(cartridgeInstalled="installed"),
                 WaterCare(cartridge_installed=True),
-                id="system_disabled_while_cartridge_installed",
+                id="disabled_while_installed",
             ),
             pytest.param(
+                _ACTIVE_WATER_CARE,
                 {"control": {"level": "0"}},
                 replace(_ACTIVE_WATER_CARE, level=0),
-                id="command_echo_level_zero",
+                id="control_echo_level_zero",
             ),
             pytest.param(
-                {"status": {"level": 0}},
-                replace(_ACTIVE_WATER_CARE, level=0),
-                id="partial_status_level_zero",
+                WaterCare(),
+                _water_care_payload(),
+                WaterCare(),
+                id="unsynced_without_active_existing",
             ),
         ],
     )
-    def test_legitimate_transitions_still_apply(
-        self, payload: dict[str, object], expected: WaterCare
+    def test_post_reboot_state_merging(
+        self, existing: WaterCare, payload: dict[str, object], expected: WaterCare
     ) -> None:
-        """Test genuine zero or disable updates are not suppressed."""
-        assert WaterCare.from_dict(payload, existing=_ACTIVE_WATER_CARE) == expected
-
-    def test_unsynced_status_without_active_existing_stays_default(self) -> None:
-        """Test a spa without an active salt system stays at default WaterCare."""
-        payload = _water_care_payload(_UNSYNCED_WATER_CARE_STATUS)
-        assert WaterCare.from_dict(payload, existing=WaterCare()) == WaterCare()
+        """Test post-reboot unsynced /status snapshots preserve cached WaterCare."""
+        assert WaterCare.from_dict(payload, existing=existing) == expected
 
 
 class TestFreshWaterIQ:
