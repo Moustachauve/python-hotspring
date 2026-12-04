@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
+import time
 from http import HTTPMethod
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -27,6 +29,7 @@ from hotspring import (
     HotSpringNotReadyError,
     HotSpringSNADetectedError,
 )
+from hotspring import hotspring as hotspring_module
 from hotspring.const import (
     BrightnessLevel,
     Endpoint,
@@ -723,6 +726,61 @@ class TestUpdateDiagnostics:
         assert [entry.request.path for entry in aresponses.history].count(
             Endpoint.DEBUG_DATA
         ) == expected_debug_calls
+
+    @pytest.mark.parametrize(
+        ("elapsed", "heater_current", "expected"),
+        [
+            pytest.param(
+                0.4, 19200, ([pytest.approx(4.6)], True), id="waits_remaining"
+            ),
+            pytest.param(5.5, 19200, ([], True), id="already_elapsed"),
+            pytest.param(0.0, 0, ([], False), id="debug_data_skipped"),
+        ],
+    )
+    async def test_debug_data_post_status_pacing(
+        self,
+        aresponses: ResponsesMockServer,
+        elapsed: float,
+        heater_current: int,
+        expected: tuple[list[object], bool],
+    ) -> None:
+        """Test /addDebugData waits only for the remaining post-/status window."""
+        status = json.loads(_load("status.json"))
+        status["test_data"]["status"]["heaterCurrent"] = heater_current
+        _add_update_mocks(aresponses, status_payload=status)
+
+        sleeps: list[float] = []
+        now = 100.0
+
+        async def fake_sleep(delay: float) -> None:
+            assert Endpoint.DEBUG_DATA not in [
+                entry.request.path for entry in aresponses.history
+            ]
+            sleeps.append(delay)
+
+        async with aiohttp.ClientSession() as session:
+            client = HotSpring(host="192.168.1.100", session=session)
+            # pylint: disable=protected-access
+            orig_safe = client._safe_request
+
+            async def advance_clock(endpoint: Endpoint) -> dict[str, object] | None:
+                nonlocal now
+                now = 100.0 + elapsed
+                return await orig_safe(endpoint)
+
+            with (
+                patch.object(hotspring_module, "_DEBUG_DATA_POST_STATUS_DELAY", 5.0),
+                patch.object(time, "monotonic", lambda: now),
+                patch.object(asyncio, "sleep", fake_sleep),
+                patch.object(client, "_safe_request", advance_clock),
+            ):
+                await client.update()
+
+        expected_sleeps, expected_debug_called = expected
+        assert sleeps == expected_sleeps
+        assert (
+            Endpoint.DEBUG_DATA in [entry.request.path for entry in aresponses.history]
+        ) is expected_debug_called
 
 
 class TestMalformedResponse:
@@ -1851,6 +1909,59 @@ class TestConnection:
             await client.request(uri, method=method)
 
         assert received == ["close"]
+
+    async def test_owned_session_uses_force_close(
+        self, aresponses: ResponsesMockServer
+    ) -> None:
+        """Test an owned session enables force_close on its connector."""
+        aresponses.add(
+            "192.168.1.100",
+            Endpoint.STATUS,
+            HTTPMethod.GET,
+            _raw_json({"status": "ok"}),
+        )
+        async with HotSpring(host="192.168.1.100") as client:
+            await client.request(Endpoint.STATUS)
+            assert client.session is not None
+            assert client.session.connector is not None
+            assert client.session.connector.force_close is True
+
+    @pytest.mark.parametrize(
+        ("status", "body", "expectation"),
+        [
+            pytest.param(
+                200, b'{"status": "ok"}', contextlib.nullcontext(), id="success"
+            ),
+            pytest.param(500, b"error", pytest.raises(HotSpringError), id="error"),
+        ],
+    )
+    async def test_shared_session_closes_keep_alive_socket(
+        self,
+        aresponses: ResponsesMockServer,
+        status: int,
+        body: bytes,
+        expectation: contextlib.AbstractContextManager[object],
+    ) -> None:
+        """Test a shared session closes sockets despite a keep-alive response."""
+
+        async def handler(request: web.Request) -> web.StreamResponse:
+            response = web.StreamResponse(
+                status=status, headers={"Connection": "keep-alive"}
+            )
+            response.content_length = len(body)
+            await response.prepare(request)
+            await asyncio.sleep(0.01)
+            await response.write(body)
+            return response
+
+        aresponses.add("192.168.1.100", Endpoint.STATUS, HTTPMethod.GET, handler)
+        async with aiohttp.ClientSession() as session:
+            client = HotSpring(host="192.168.1.100", session=session)
+            with expectation:
+                await client.request(Endpoint.STATUS)
+            assert session.connector is not None
+            # pylint: disable=protected-access
+            assert not session.connector._conns
 
     @pytest.mark.parametrize(
         ("error", "expected_cause"),
