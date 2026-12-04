@@ -983,10 +983,14 @@ class WaterCare:  # pylint: disable=too-many-instance-attributes
         if isinstance(status, dict):
             parsed_status = _parse_water_care_status(status)
             snapshot = replace(WaterCare(), **parsed_status)
+            # True if any status field besides cartridgeInstalled/saltValue is active.
             status_active = snapshot != WaterCare(
                 cartridge_installed=snapshot.cartridge_installed,
                 salt_value=snapshot.salt_value,
             )
+            # After an HNA restart, a full /status temporarily reports all seven
+            # waterCare fields at default zero/disabled/inactive values while
+            # saltValue may already be live. Preserve cached state until synced.
             unsynced = (
                 base != WaterCare(salt_value=base.salt_value)
                 and status.keys() >= _WATER_CARE_STATUS_KEYS
@@ -1010,6 +1014,8 @@ class WaterCare:  # pylint: disable=too-many-instance-attributes
         config = data.get("config")
         if isinstance(config, dict):
             parsed_config = _parse_water_care_config(config)
+            # Avoid letting an unsynced all-disabled power config clobber cached
+            # power channels or an active SystemEnable from status.
             if (
                 parsed_config.get("power_a")
                 or parsed_config.get("power_b")
