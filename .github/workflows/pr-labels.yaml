@@ -22,7 +22,7 @@ jobs:
       - name: 🏷️ Auto-label PR
         if: >-
           (github.event.action == 'opened' || github.event.action == 'reopened')
-          && github.event.pull_request.labels.length == 0
+          && length(github.event.pull_request.labels) == 0
         uses: actions/labeler@v7
         with:
           repo-token: ${{ secrets.GITHUB_TOKEN }}
